@@ -4,7 +4,7 @@ import os
 import sys
 import time
 from pydantic import create_model, Field
-from typing import List, Tuple, Dict, Any
+from typing import List, Tuple, Dict, Any, Optional
 import json
 from enum import Enum
 
@@ -15,6 +15,7 @@ from state_module.state_handler import StateHandler
 # Assuming ArkModelLink.generate_response is actually ArkModelLink.agenerate_response
 from model_module.ArkModelNew import ArkModelLink, AIMessage, SystemMessage
 from memory_module.memory import Memory
+from state_module.base_state import StateOutput
 
 
 MAX_ITER = 10
@@ -221,7 +222,7 @@ class Agent:
 
         print("agent.py received message")
 
-        last_ai_message = None
+        last_state_output: Optional[StateOutput] = None
         retry_count = 0
         print("agent.py CURR STATE: ", self.current_state)
         print("agent.py IS TERMINAL?:", self.current_state.is_terminal)
@@ -244,12 +245,9 @@ class Agent:
             print(f"[TIMING] state.run: {time.time() - t0:.3f}s")
             print(f"[TIMING] loop total: {time.time() - loop_start:.3f}s")
             if update:
-                # messages_list.append(update)
-                update_list = [update]
-                self.add_context(update_list)  # add update to memory
-
-                if isinstance(update, AIMessage):
-                    last_ai_message = update
+                last_state_output = update
+                if update.content:
+                    self.add_context([AIMessage(content=update.content)])
 
             if self.current_state.is_terminal:
                 print("REACHED TERMINAL")
@@ -277,9 +275,9 @@ class Agent:
                 break  # No transition ready, exit gracefully
 
         print(f"[TIMING] step total: {time.time() - step_start:.3f}s")
-        print("LAST_AI_MSG", last_ai_message)
+        print("LAST_STATE_OUTPUT", last_state_output)
         self.current_state = self.flow.get_state("agent_reply")
-        return last_ai_message
+        return last_state_output
 
     async def step_stream(self, messages, user_id: str = None):
         """
@@ -314,20 +312,19 @@ class Agent:
                 print(f"agent.py [STREAM] State returned: {type(update).__name__}")
             except Exception as e:
                 print(f"agent.py [STREAM] State error: {e}")
-                update = AIMessage(content=f"Error: {str(e)[:200]}")
+                update = StateOutput(
+                    content=f"Error: {str(e)[:200]}",
+                    completion_signal="error",
+                    error_detail=str(e),
+                )
                 self.current_state = self.flow.get_state("agent_reply")
 
-            # Stream the state's output character by character
-            if update and hasattr(update, "content") and update.content:
-                self.add_context([update])
+            if update and update.content:
+                self.add_context([AIMessage(content=update.content)])
                 print(f"agent.py [STREAM] Streaming {len(update.content)} chars")
 
-                # Stream character by character for smooth output
                 for char in update.content:
                     yield char
-
-                if isinstance(update, AIMessage):
-                    print("agent.py [STREAM] AIMessage streamed")
 
             # Check terminal
             if self.current_state.is_terminal:
