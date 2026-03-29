@@ -10,6 +10,7 @@ from tool_module.tool_call import AuthRequiredError
 
 from state_module.state import State
 from state_module.state_registry import register_state
+from state_module.base_state import StateOutput
 
 
 @register_state
@@ -87,12 +88,22 @@ class StateTool(State):
         try:
             tool_arg_dict = await self.choose_tool(context=context, agent=agent)
             tool_result = await self.execute_tool(tool_call=tool_arg_dict, agent=agent)
-            return SystemMessage(content=str(tool_result))
+            return StateOutput(
+                content=str(tool_result),
+                completion_signal="complete",
+                structured_data={
+                    "tool_name": tool_arg_dict["tool_name"],
+                    "tool_args": tool_arg_dict["tool_args"],
+                    "tool_result": tool_result,
+                },
+            )
 
         except AuthRequiredError as e:
             # Return friendly message with connect link
-            return SystemMessage(
+            return StateOutput(
                 content=f"To complete this request, please connect your {e.service_info.get('name', e.service)}:\n\n"
                 f"👉 {e.connect_url}\n\n"
-                f"After connecting, try your request again."
+                f"After connecting, try your request again.",
+                completion_signal="needs_input",
+                error_detail=f"Auth required for service: {e.service}",
             )

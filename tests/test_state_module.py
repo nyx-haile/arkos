@@ -9,8 +9,10 @@ from state_module.state import State
 from state_module.state_user import StateUser
 from state_module.state_ai import StateAI, ReasonedOutput
 from state_module.state_tool import StateTool
+from state_module.base_state import StateOutput
 from state_module.state_registry import STATE_REGISTRY, register_state
 from model_module.ArkModelNew import AIMessage, SystemMessage
+from tool_module.tool_call import AuthRequiredError
 
 
 # --- State base class ---
@@ -131,7 +133,8 @@ class TestStateAI:
             mock_agent,
         )
 
-        assert isinstance(result, AIMessage)
+        assert isinstance(result, StateOutput)
+        assert result.completion_signal == "complete"
         assert "Here is your answer." in result.content
         assert "step 1" in result.content
 
@@ -144,7 +147,8 @@ class TestStateAI:
         )
 
         result = await sa.run([], mock_agent)
-        assert isinstance(result, AIMessage)
+        assert isinstance(result, StateOutput)
+        assert result.completion_signal == "incomplete"
         assert result.content == "not valid json at all"
 
     @pytest.mark.asyncio
@@ -154,7 +158,8 @@ class TestStateAI:
         mock_agent.call_llm = AsyncMock(return_value=AIMessage(content=None))
 
         result = await sa.run([], mock_agent)
-        assert isinstance(result, AIMessage)
+        assert isinstance(result, StateOutput)
+        assert result.completion_signal == "error"
         assert (
             "issue" in result.content.lower() or "try again" in result.content.lower()
         )
@@ -175,6 +180,8 @@ class TestStateAI:
         )
 
         result = await sa.run([], mock_agent)
+        assert isinstance(result, StateOutput)
+        assert result.completion_signal == "needs_input"
         assert "Could you clarify?" in result.content
 
 
@@ -254,7 +261,22 @@ class TestStateTool:
         )
 
     @pytest.mark.asyncio
-    async def test_run_returns_system_message(self):
+    async def test_run_handles_auth_required_error(self):
+        st = StateTool("t", {})
+        mock_agent = MagicMock()
+        mock_agent.current_user_id = "user1"
+
+        with patch.object(st, "choose_tool", new_callable=AsyncMock) as mock_choose:
+            mock_choose.side_effect = AuthRequiredError("google-calendar", "user1")
+            result = await st.run([], mock_agent)
+
+        assert isinstance(result, StateOutput)
+        assert result.completion_signal == "needs_input"
+        assert "connect your Google Calendar" in result.content
+        assert result.error_detail == "Auth required for service: google-calendar"
+
+    @pytest.mark.asyncio
+    async def test_run_returns_state_output(self):
         st = StateTool("t", {})
         mock_agent = MagicMock()
         mock_agent.current_user_id = "user1"
@@ -267,7 +289,8 @@ class TestStateTool:
             mock_exec.return_value = "42"
 
             result = await st.run([], mock_agent)
-            assert isinstance(result, SystemMessage)
+            assert isinstance(result, StateOutput)
+            assert result.completion_signal == "complete"
             assert "42" in result.content
 
 

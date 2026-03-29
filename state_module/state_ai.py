@@ -5,7 +5,7 @@ from typing import Optional, List
 from pydantic import BaseModel, Field
 
 
-from model_module.ArkModelNew import AIMessage, SystemMessage
+from model_module.ArkModelNew import SystemMessage
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -14,6 +14,7 @@ from state_module.state import State
 
 
 from state_module.state_registry import register_state
+from state_module.base_state import StateOutput
 
 
 class ReasonedOutput(BaseModel):
@@ -80,8 +81,10 @@ class StateAI(State):
 
         # Handle None or empty content
         if not output or not output.content:
-            return AIMessage(
-                content="I encountered an issue processing your request. Please try again."
+            return StateOutput(
+                content="I encountered an issue processing your request. Please try again.",
+                completion_signal="error",
+                error_detail="LLM returned empty content",
             )
 
         try:
@@ -89,7 +92,11 @@ class StateAI(State):
         except Exception as e:
             # If JSON parsing fails, return the raw content as fallback
             print(f"Failed to parse structured output: {e}")
-            return AIMessage(content=output.content)
+            return StateOutput(
+                content=output.content,
+                completion_signal="incomplete",
+                error_detail=f"Failed to parse structured output: {e}",
+            )
 
         # Build response including the approach/reasoning
         response_parts = []
@@ -111,4 +118,15 @@ class StateAI(State):
             response_parts.append(data.clarifying_question)
 
         response = "\n".join(response_parts) if response_parts else data.final
-        return AIMessage(content=response)
+        completion_signal = "needs_input" if data.needs_clarification else "complete"
+        return StateOutput(
+            content=response,
+            completion_signal=completion_signal,
+            structured_data={
+                "intent": data.intent,
+                "approach": data.approach,
+                "needs_clarification": data.needs_clarification,
+                "clarifying_question": data.clarifying_question,
+                "final": data.final,
+            },
+        )
