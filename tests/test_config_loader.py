@@ -1,11 +1,33 @@
 """Tests for ConfigLoader in config_module/loader.py."""
 
+import re
 from pathlib import Path
 
 import pytest
 import yaml
 
 from config_module.loader import ConfigLoader
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+REAL_CONFIG = REPO_ROOT / "config_module" / "config.yaml"
+ENV_EXAMPLE = REPO_ROOT / ".env.example"
+
+# ${VAR} interpolations, as recognised by ConfigLoader._substitute_env_vars.
+ENV_VAR_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# `KEY=value` declarations in a dotenv file, optionally `export`-prefixed.
+ENV_DECL_PATTERN = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
+
+
+def _parse_env_example() -> dict[str, str]:
+    """Parse .env.example into {name: value}, skipping comments and blank lines."""
+    parsed = {}
+    for line in ENV_EXAMPLE.read_text().splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = ENV_DECL_PATTERN.match(line)
+        if match:
+            parsed[match.group(1)] = match.group(2).strip()
+    return parsed
 
 
 @pytest.fixture
@@ -162,3 +184,27 @@ class TestConfigLoaderReload:
         first = loader.load()
         reloaded = loader.reload()
         assert first is not reloaded  # Different objects after reload
+
+
+class TestEnvExampleCoversConfig:
+    """The README tells you to `cp .env.example .env`; that must be enough to boot.
+
+    Every ${VAR} in config.yaml is mandatory — ConfigLoader raises OSError on the
+    first unset one — so an undeclared var makes the documented setup fail.
+    """
+
+    def test_every_config_var_is_declared_in_env_example(self):
+        referenced = set(ENV_VAR_PATTERN.findall(REAL_CONFIG.read_text()))
+        assert referenced, "expected config.yaml to interpolate at least one ${VAR}"
+
+        missing = sorted(referenced - set(_parse_env_example()))
+        assert not missing, f".env.example does not declare: {missing}"
+
+    def test_real_config_loads_with_only_env_example(self, monkeypatch):
+        """End-to-end: a clean env plus .env.example alone must load config.yaml."""
+        for name in ENV_VAR_PATTERN.findall(REAL_CONFIG.read_text()):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in _parse_env_example().items():
+            monkeypatch.setenv(name, value)
+
+        ConfigLoader(str(REAL_CONFIG)).load()
